@@ -4,9 +4,11 @@
 Only touches the four designed-to-qualify companies created by seed_hubspot.py.
 
 Usage:
-    HUBSPOT_TOKEN=... python3 reset_demo.py
+    python3 reset_demo.py                      # asks for the key
+    HUBSPOT_TOKEN=... python3 reset_demo.py    # or pass it in the environment
 """
 
+import getpass
 import os
 import sys
 
@@ -18,7 +20,10 @@ DEMO_PICKS = NAMES[:4]
 def main() -> int:
     token = os.environ.get("HUBSPOT_TOKEN")
     if not token:
-        print("Set HUBSPOT_TOKEN to the same key you used for seed_hubspot.py.", file=sys.stderr)
+        # Asked for here so the key never has to be typed on the command line. Nothing is shown while pasting.
+        token = getpass.getpass("Paste your HubSpot key and press Enter (it stays hidden): ").strip()
+    if not token:
+        print("No key given. Nothing was changed.", file=sys.stderr)
         return 2
 
     status, body = call("POST", "/crm/v3/objects/companies/search", token, {
