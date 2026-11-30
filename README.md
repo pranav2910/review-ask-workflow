@@ -100,12 +100,11 @@ Checks the rules against the seed data: the four designed-to-qualify customers a
 - All four workflows import into n8n 2.49.8 and run to the end against a local stand-in for the HubSpot and Claude APIs, with the Slack and Gmail nodes swapped for stubs. That run confirmed the picks, the `pending` → `asked` / `skipped` updates, the template fallback, the single reminder, the report numbers, and the click webhook (first click marks `clicked`, a second click changes nothing, a bad id still redirects).
 
 - Against a real HubSpot test account (with a service key): `seed_hubspot.py` created the properties and the 40 companies, and workflow 1 read them, picked the four expected customers, and wrote `pending` and `asked` back.
-- Four real Slack approvals in one run, one customer at a time, each with a real Claude draft, and `asked` written back to HubSpot for all four.
+- A full real run of workflow 1: four Slack approvals, one customer at a time, each with a real Claude draft, `asked` written back to HubSpot, and four real emails delivered through Gmail.
 
 ### What has not been verified yet
 
-- A real Gmail send. In the first real runs the Gmail sign-in was incomplete, so no email went out. That run also showed a failed send was too quiet, so a failed send now posts a warning in Slack.
-- The reminder, the weekly report, and the click link against real accounts.
+- The Skip button, the reminder, the weekly report, and the click link against real accounts. All four pass against the local stand-in.
 
 ## Limits
 
