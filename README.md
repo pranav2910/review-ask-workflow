@@ -102,9 +102,13 @@ Checks the rules against the seed data: the four designed-to-qualify customers a
 - Against a real HubSpot test account (with a service key): `seed_hubspot.py` created the properties and the 40 companies, and workflow 1 read them, picked the four expected customers, and wrote `pending` and `asked` back.
 - A full real run of workflow 1: four Slack approvals, one customer at a time, each with a real Claude draft, `asked` written back to HubSpot, and four real emails delivered through Gmail.
 
-### What has not been verified yet
+- The click link: clicking it in a real email redirected to the review page and set `clicked` in HubSpot.
+- The reminder: one email, only to the customer asked 7 days earlier.
+- The weekly report: the Slack summary matched HubSpot (8 asked, 4 clicked, 1 reviewed).
 
-- The Skip button, the reminder, the weekly report, and the click link against real accounts. All four pass against the local stand-in.
+### What has not been verified on real accounts
+
+- The Skip button, a failed send posting its Slack warning, and a second reminder run sending nothing. All three pass against the local stand-in.
 
 ## Limits
 
