@@ -1,0 +1,182 @@
+{
+  "name": "Review ask 4: weekly report",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "name": "Every Monday at 9am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "every-monday-at-9am"
+    },
+    {
+      "parameters": {},
+      "name": "Run manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        180
+      ],
+      "id": "run-manually"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cfg-slackChannelId",
+              "name": "slackChannelId",
+              "value": "C0123456789",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ],
+      "id": "config",
+      "notes": "Edit these values once. Every other node reads them from here.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/companies/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"filterGroups\": [\n    {\n      \"filters\": [\n        {\n          \"propertyName\": \"review_status\",\n          \"operator\": \"IN\",\n          \"values\": [\n            \"pending\",\n            \"skipped\",\n            \"asked\",\n            \"clicked\",\n            \"reviewed\"\n          ]\n        }\n      ]\n    }\n  ],\n  \"properties\": [\n    \"name\",\n    \"renewal_date\",\n    \"usage_score\",\n    \"last_ticket_csat\",\n    \"last_ticket_closed_date\",\n    \"open_tickets\",\n    \"review_status\",\n    \"last_review_ask_date\",\n    \"review_reminder_sent\",\n    \"review_contact_email\",\n    \"review_contact_first_name\"\n  ],\n  \"limit\": 100\n}",
+        "options": {}
+      },
+      "name": "Get everyone in the program",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "id": "get-everyone-in-the-program"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Follow-up and reporting rules. Embedded in n8n Code nodes by build.mjs, tested by test_eligibility.mjs.\n\nconst REMINDER_AFTER_DAYS = 5;\n\n// Customers who were asked 5+ days ago, have not clicked, and have not had a reminder yet.\n// daysAgoFn is daysAgo from eligibility.js.\nfunction dueForReminder(companies, today, daysAgoFn) {\n  const due = [];\n  for (const company of companies || []) {\n    const p = company.properties || {};\n    if (p.review_status !== 'asked') continue;\n    if (String(p.review_reminder_sent) === 'true') continue;\n    if (!p.review_contact_email) continue;\n    const asked = daysAgoFn(p.last_review_ask_date, today);\n    if (asked === null || asked < REMINDER_AFTER_DAYS) continue;\n    due.push({\n      companyId: String(company.id),\n      name: p.name || `Company ${company.id}`,\n      contactEmail: p.review_contact_email,\n      contactFirstName: p.review_contact_first_name || 'there',\n      askedDaysAgo: asked,\n    });\n  }\n  return due;\n}\n\n// Totals to date. Someone who clicked was also asked; someone who reviewed also clicked.\nfunction summarize(companies) {\n  const count = { pending: 0, skipped: 0, asked: 0, clicked: 0, reviewed: 0 };\n  for (const company of companies || []) {\n    const status = (company.properties || {}).review_status;\n    if (status in count) count[status] += 1;\n  }\n  const asked = count.asked + count.clicked + count.reviewed;\n  const clicked = count.clicked + count.reviewed;\n  const pct = (n) => (asked ? `${Math.round((n / asked) * 100)}%` : 'n/a');\n  const text = [\n    '*Review program, totals to date*',\n    `Asked: ${asked}`,\n    `Clicked the review link: ${clicked} (${pct(clicked)})`,\n    `Reviewed: ${count.reviewed} (${pct(count.reviewed)})`,\n    `Waiting for approval: ${count.pending}. Rejected by reviewer: ${count.skipped}.`,\n  ].join('\\n');\n  return { asked, clicked, reviewed: count.reviewed, pending: count.pending, skipped: count.skipped, text };\n}\n\nreturn [{ json: summarize($input.first().json.results || []) }];"
+      },
+      "name": "Count results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "id": "count-results"
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Config').first().json.slackChannelId }}"
+        },
+        "text": "={{ $json.text }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "name": "Post summary to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        880,
+        0
+      ],
+      "id": "post-summary-to-slack"
+    }
+  ],
+  "connections": {
+    "Every Monday at 9am": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Get everyone in the program",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get everyone in the program": {
+      "main": [
+        [
+          {
+            "node": "Count results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Count results": {
+      "main": [
+        [
+          {
+            "node": "Post summary to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

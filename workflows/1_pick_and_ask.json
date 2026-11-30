@@ -1,0 +1,473 @@
+{
+  "name": "Review ask 1: pick and ask",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "name": "Every day at 9am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "every-day-at-9am"
+    },
+    {
+      "parameters": {},
+      "name": "Run manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        180
+      ],
+      "id": "run-manually"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cfg-slackChannelId",
+              "name": "slackChannelId",
+              "value": "C0123456789",
+              "type": "string"
+            },
+            {
+              "id": "cfg-trackingBaseUrl",
+              "name": "trackingBaseUrl",
+              "value": "http://localhost:5678/webhook/review-click",
+              "type": "string"
+            },
+            {
+              "id": "cfg-senderName",
+              "name": "senderName",
+              "value": "Your Name, Customer Success",
+              "type": "string"
+            },
+            {
+              "id": "cfg-vendorName",
+              "name": "vendorName",
+              "value": "Acme Security",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ],
+      "id": "config",
+      "notes": "Edit these values once. Every other node reads them from here.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/companies/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"filterGroups\": [\n    {\n      \"filters\": [\n        {\n          \"propertyName\": \"review_status\",\n          \"operator\": \"EQ\",\n          \"value\": \"none\"\n        }\n      ]\n    }\n  ],\n  \"properties\": [\n    \"name\",\n    \"renewal_date\",\n    \"usage_score\",\n    \"last_ticket_csat\",\n    \"last_ticket_closed_date\",\n    \"open_tickets\",\n    \"review_status\",\n    \"last_review_ask_date\",\n    \"review_reminder_sent\",\n    \"review_contact_email\",\n    \"review_contact_first_name\"\n  ],\n  \"limit\": 100\n}",
+        "options": {}
+      },
+      "name": "Get customers not yet asked",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "id": "get-customers-not-yet-asked"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Eligibility rules for the review ask.\n// This exact code is embedded in the n8n Code node by build.mjs, and tested by test_eligibility.mjs.\n\nconst RULES = {\n  renewalWindowDays: 30, // renewed within the last 30 days\n  ticketWindowDays: 7, // good ticket closed within the last 7 days\n  minCsat: 4, // CSAT 4 or 5 counts as a good ticket outcome\n  minUsage: 70, // usage score out of 100\n  cooldownDays: 180, // never ask the same customer twice within 180 days\n};\n\n// Whole days between a \"YYYY-MM-DD\" date (or epoch ms) and today (\"YYYY-MM-DD\", in the\n// workflow's own timezone, so \"12 days ago\" means 12 calendar days for the person running it).\n// Null if missing or unparseable.\nfunction daysAgo(value, today) {\n  if (value === null || value === undefined || value === '') return null;\n  const t = /^\\d+$/.test(String(value)) ? Number(value) : Date.parse(String(value).slice(0, 10) + 'T00:00:00Z');\n  if (Number.isNaN(t)) return null;\n  const todayMs = Date.parse(String(today).slice(0, 10) + 'T00:00:00Z');\n  return Math.floor((todayMs - t) / 86400000);\n}\n\nfunction num(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const n = Number(value);\n  return Number.isNaN(n) ? null : n;\n}\n\n// companies: HubSpot search results, each { id, properties: {...} }\nfunction pickEligible(companies, today) {\n  const picked = [];\n  const skipped = [];\n\n  for (const company of companies || []) {\n    const p = company.properties || {};\n    const name = p.name || `Company ${company.id}`;\n    const skip = (why) => skipped.push({ companyId: company.id, name, why });\n\n    const status = p.review_status || 'none';\n    if (status !== 'none') { skip(`review status is \"${status}\"`); continue; }\n    if (!p.review_contact_email) { skip('no contact email'); continue; }\n\n    const openTickets = num(p.open_tickets) || 0;\n    if (openTickets > 0) { skip(`${openTickets} open ticket(s)`); continue; }\n\n    const usage = num(p.usage_score);\n    if (usage === null || usage < RULES.minUsage) { skip(`usage ${usage === null ? 'unknown' : usage} is below ${RULES.minUsage}`); continue; }\n\n    const lastAsk = daysAgo(p.last_review_ask_date, today);\n    if (lastAsk !== null && lastAsk < RULES.cooldownDays) { skip(`already asked ${lastAsk} days ago`); continue; }\n\n    const renewed = daysAgo(p.renewal_date, today);\n    const ticketClosed = daysAgo(p.last_ticket_closed_date, today);\n    const csat = num(p.last_ticket_csat);\n\n    const renewalTrigger = renewed !== null && renewed >= 0 && renewed <= RULES.renewalWindowDays;\n    const ticketTrigger =\n      ticketClosed !== null && ticketClosed >= 0 && ticketClosed <= RULES.ticketWindowDays &&\n      csat !== null && csat >= RULES.minCsat;\n\n    if (!renewalTrigger && !ticketTrigger) { skip('no recent renewal or good ticket'); continue; }\n\n    const trigger = renewalTrigger ? 'renewal' : 'ticket';\n    const triggerText = renewalTrigger\n      ? `renewed ${renewed} day${renewed === 1 ? '' : 's'} ago`\n      : `support ticket closed ${ticketClosed} day${ticketClosed === 1 ? '' : 's'} ago with CSAT ${csat}/5`;\n\n    picked.push({\n      companyId: String(company.id),\n      name,\n      contactEmail: p.review_contact_email,\n      contactFirstName: p.review_contact_first_name || 'there',\n      usage,\n      trigger,\n      reason: `${triggerText}, usage ${usage}`,\n    });\n  }\n\n  picked.sort((a, b) => b.usage - a.usage);\n  return { picked, skipped };\n}\n\n// HubSpot search results in, one item per picked customer out. Skipped customers are logged with the reason.\nconst results = $input.first().json.results || [];\nconst { picked, skipped } = pickEligible(results, $now.toFormat('yyyy-MM-dd'));\nconsole.log(`picked ${picked.length}, skipped ${skipped.length}`, skipped);\nreturn picked.map((p) => ({ json: p }));"
+      },
+      "name": "Pick happy customers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "id": "pick-happy-customers"
+    },
+    {
+      "parameters": {
+        "maxItems": 10
+      },
+      "name": "Max 10 per day",
+      "type": "n8n-nodes-base.limit",
+      "typeVersion": 1,
+      "position": [
+        880,
+        0
+      ],
+      "id": "max-10-per-day"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2026-10-21"
+            },
+            {
+              "name": "anthropic-beta",
+              "value": "server-side-fallback-2026-07-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  model: 'claude-opus-5-5',\n  max_tokens: 4000,\n  output_config: { effort: 'low' },\n  fallbacks: 'default',\n  system: \"You write short review requests for a B2B software company, sent by a customer success manager to one customer. Write the email body only: a greeting line with the first name, then exactly three plain sentences. Mention the customer's own recent moment (their renewal, or their resolved support ticket) once, naturally. Ask for an honest review on G2 and say it takes about five minutes. Do not offer any reward or incentive. No link, no sign-off, no subject line, no placeholders, no markdown. The link and signature are added afterwards.\",\n  messages: [{ role: 'user', content: 'Vendor: ' + $('Config').first().json.vendorName + '\\nCustomer company: ' + $json.name + '\\nFirst name: ' + $json.contactFirstName + '\\nRecent moment: ' + $json.reason }]\n}) }}",
+        "options": {}
+      },
+      "name": "Draft ask with Claude",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        0
+      ],
+      "id": "draft-ask-with-claude",
+      "onError": "continueRegularOutput",
+      "notes": "If this call fails or is declined, the next node uses a fixed template instead.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Pair Claude's draft with the customer it was written for, then add the tracked link and signature.\nconst cfg = $('Config').first().json;\nconst customer = $('Max 10 per day').item.json;\n\nconst blocks = Array.isArray($json.content) ? $json.content : [];\nconst drafted = $json.stop_reason === 'refusal' ? '' : blocks.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();\nconst template = `Hi ${customer.contactFirstName},\\n\\nThank you for being a customer of ${cfg.vendorName}. If you have five minutes, an honest review on G2 would help other security teams decide whether we are right for them. We read every one.`;\n\nconst link = `${cfg.trackingBaseUrl}?company=${encodeURIComponent(customer.companyId)}`;\nreturn {\n  json: {\n    ...customer,\n    draftedBy: drafted ? 'claude' : 'template',\n    subject: `Would you share your experience with ${cfg.vendorName}?`,\n    emailText: `${drafted || template}\\n\\nLeave a review: ${link}\\n\\n${cfg.senderName}`,\n  },\n};"
+      },
+      "name": "Build email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ],
+      "id": "build-email"
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.hubapi.com/crm/v3/objects/companies/{{ $json.companyId }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: { review_status: 'pending' } }) }}",
+        "options": {}
+      },
+      "name": "Mark pending approval",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        0
+      ],
+      "id": "mark-pending-approval",
+      "notes": "Stops tomorrow's run from proposing the same customer while this one waits in Slack.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Config').first().json.slackChannelId }}"
+        },
+        "message": "=Review ask for *{{ $('Build email').item.json.name }}*\nWhy now: {{ $('Build email').item.json.reason }}\nTo: {{ $('Build email').item.json.contactEmail }} (drafted by {{ $('Build email').item.json.draftedBy }})\n\n{{ $('Build email').item.json.emailText }}",
+        "responseType": "approval",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double",
+            "approveLabel": "Send it",
+            "disapproveLabel": "Skip"
+          }
+        },
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "name": "Ask a human in Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1760,
+        0
+      ],
+      "id": "ask-a-human-in-slack",
+      "webhookId": "review-ask-approval"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.data.approved }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        0
+      ],
+      "id": "approved-"
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.hubapi.com/crm/v3/objects/companies/{{ $('Build email').item.json.companyId }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: { review_status: 'asked', last_review_ask_date: $now.toFormat('yyyy-MM-dd'), review_reminder_sent: 'false' } }) }}",
+        "options": {}
+      },
+      "name": "Mark asked",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2200,
+        0
+      ],
+      "id": "mark-asked",
+      "notes": "Written before the email goes out. If sending fails, the customer is never asked twice.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Build email').item.json.contactEmail }}",
+        "subject": "={{ $('Build email').item.json.subject }}",
+        "emailType": "text",
+        "message": "={{ $('Build email').item.json.emailText }}",
+        "options": {
+          "appendAttribution": false,
+          "senderName": "={{ $('Config').first().json.senderName }}"
+        }
+      },
+      "name": "Send review ask",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2420,
+        0
+      ],
+      "id": "send-review-ask"
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.hubapi.com/crm/v3/objects/companies/{{ $('Build email').item.json.companyId }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: { review_status: 'skipped' } }) }}",
+        "options": {}
+      },
+      "name": "Mark skipped",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2200,
+        180
+      ],
+      "id": "mark-skipped"
+    }
+  ],
+  "connections": {
+    "Every day at 9am": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Get customers not yet asked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get customers not yet asked": {
+      "main": [
+        [
+          {
+            "node": "Pick happy customers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick happy customers": {
+      "main": [
+        [
+          {
+            "node": "Max 10 per day",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Max 10 per day": {
+      "main": [
+        [
+          {
+            "node": "Draft ask with Claude",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Draft ask with Claude": {
+      "main": [
+        [
+          {
+            "node": "Build email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build email": {
+      "main": [
+        [
+          {
+            "node": "Mark pending approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark pending approval": {
+      "main": [
+        [
+          {
+            "node": "Ask a human in Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask a human in Slack": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Mark asked",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark skipped",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark asked": {
+      "main": [
+        [
+          {
+            "node": "Send review ask",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

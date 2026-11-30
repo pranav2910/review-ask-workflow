@@ -1,0 +1,257 @@
+{
+  "name": "Review ask 2: track clicks",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "review-click",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Review link clicked",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "review-link-clicked",
+      "webhookId": "review-click"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cfg-reviewPageUrl",
+              "name": "reviewPageUrl",
+              "value": "https://www.g2.com/",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ],
+      "id": "config",
+      "notes": "Edit these values once. Every other node reads them from here.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ String($('Review link clicked').first().json.query.company ?? '') }}",
+              "rightValue": "^[0-9]{1,20}$",
+              "operator": {
+                "type": "string",
+                "operation": "regex"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "name": "Looks like a company id?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "id": "looks-like-a-company-id-"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.hubapi.com/crm/v3/objects/companies/{{ $('Review link clicked').first().json.query.company }}?properties=review_status",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "options": {}
+      },
+      "name": "Get review status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "id": "get-review-status",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.properties?.review_status ?? '' }}",
+              "rightValue": "asked",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "name": "Was asked, not yet clicked?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        0
+      ],
+      "id": "was-asked-not-yet-clicked-"
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.hubapi.com/crm/v3/objects/companies/{{ $('Review link clicked').first().json.query.company }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: { review_status: 'clicked' } }) }}",
+        "options": {}
+      },
+      "name": "Mark clicked",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        0
+      ],
+      "id": "mark-clicked",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "redirect",
+        "redirectURL": "={{ $('Config').first().json.reviewPageUrl }}",
+        "options": {}
+      },
+      "name": "Send them to the review page",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1320,
+        0
+      ],
+      "id": "send-them-to-the-review-page",
+      "notes": "Always redirects, even if HubSpot is down or the id is wrong.",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "Review link clicked": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Looks like a company id?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Looks like a company id?": {
+      "main": [
+        [
+          {
+            "node": "Get review status",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send them to the review page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get review status": {
+      "main": [
+        [
+          {
+            "node": "Was asked, not yet clicked?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Was asked, not yet clicked?": {
+      "main": [
+        [
+          {
+            "node": "Mark clicked",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send them to the review page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark clicked": {
+      "main": [
+        [
+          {
+            "node": "Send them to the review page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

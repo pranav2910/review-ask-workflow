@@ -1,0 +1,220 @@
+{
+  "name": "Review ask 3: one reminder",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 10
+            }
+          ]
+        }
+      },
+      "name": "Every day at 10am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "every-day-at-10am"
+    },
+    {
+      "parameters": {},
+      "name": "Run manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        180
+      ],
+      "id": "run-manually"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cfg-trackingBaseUrl",
+              "name": "trackingBaseUrl",
+              "value": "http://localhost:5678/webhook/review-click",
+              "type": "string"
+            },
+            {
+              "id": "cfg-senderName",
+              "name": "senderName",
+              "value": "Your Name, Customer Success",
+              "type": "string"
+            },
+            {
+              "id": "cfg-vendorName",
+              "name": "vendorName",
+              "value": "Acme Security",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ],
+      "id": "config",
+      "notes": "Edit these values once. Every other node reads them from here.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/companies/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"filterGroups\": [\n    {\n      \"filters\": [\n        {\n          \"propertyName\": \"review_status\",\n          \"operator\": \"EQ\",\n          \"value\": \"asked\"\n        }\n      ]\n    }\n  ],\n  \"properties\": [\n    \"name\",\n    \"renewal_date\",\n    \"usage_score\",\n    \"last_ticket_csat\",\n    \"last_ticket_closed_date\",\n    \"open_tickets\",\n    \"review_status\",\n    \"last_review_ask_date\",\n    \"review_reminder_sent\",\n    \"review_contact_email\",\n    \"review_contact_first_name\"\n  ],\n  \"limit\": 100\n}",
+        "options": {}
+      },
+      "name": "Get customers already asked",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "id": "get-customers-already-asked"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Eligibility rules for the review ask.\n// This exact code is embedded in the n8n Code node by build.mjs, and tested by test_eligibility.mjs.\n\nconst RULES = {\n  renewalWindowDays: 30, // renewed within the last 30 days\n  ticketWindowDays: 7, // good ticket closed within the last 7 days\n  minCsat: 4, // CSAT 4 or 5 counts as a good ticket outcome\n  minUsage: 70, // usage score out of 100\n  cooldownDays: 180, // never ask the same customer twice within 180 days\n};\n\n// Whole days between a \"YYYY-MM-DD\" date (or epoch ms) and today (\"YYYY-MM-DD\", in the\n// workflow's own timezone, so \"12 days ago\" means 12 calendar days for the person running it).\n// Null if missing or unparseable.\nfunction daysAgo(value, today) {\n  if (value === null || value === undefined || value === '') return null;\n  const t = /^\\d+$/.test(String(value)) ? Number(value) : Date.parse(String(value).slice(0, 10) + 'T00:00:00Z');\n  if (Number.isNaN(t)) return null;\n  const todayMs = Date.parse(String(today).slice(0, 10) + 'T00:00:00Z');\n  return Math.floor((todayMs - t) / 86400000);\n}\n\nfunction num(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const n = Number(value);\n  return Number.isNaN(n) ? null : n;\n}\n\n// companies: HubSpot search results, each { id, properties: {...} }\nfunction pickEligible(companies, today) {\n  const picked = [];\n  const skipped = [];\n\n  for (const company of companies || []) {\n    const p = company.properties || {};\n    const name = p.name || `Company ${company.id}`;\n    const skip = (why) => skipped.push({ companyId: company.id, name, why });\n\n    const status = p.review_status || 'none';\n    if (status !== 'none') { skip(`review status is \"${status}\"`); continue; }\n    if (!p.review_contact_email) { skip('no contact email'); continue; }\n\n    const openTickets = num(p.open_tickets) || 0;\n    if (openTickets > 0) { skip(`${openTickets} open ticket(s)`); continue; }\n\n    const usage = num(p.usage_score);\n    if (usage === null || usage < RULES.minUsage) { skip(`usage ${usage === null ? 'unknown' : usage} is below ${RULES.minUsage}`); continue; }\n\n    const lastAsk = daysAgo(p.last_review_ask_date, today);\n    if (lastAsk !== null && lastAsk < RULES.cooldownDays) { skip(`already asked ${lastAsk} days ago`); continue; }\n\n    const renewed = daysAgo(p.renewal_date, today);\n    const ticketClosed = daysAgo(p.last_ticket_closed_date, today);\n    const csat = num(p.last_ticket_csat);\n\n    const renewalTrigger = renewed !== null && renewed >= 0 && renewed <= RULES.renewalWindowDays;\n    const ticketTrigger =\n      ticketClosed !== null && ticketClosed >= 0 && ticketClosed <= RULES.ticketWindowDays &&\n      csat !== null && csat >= RULES.minCsat;\n\n    if (!renewalTrigger && !ticketTrigger) { skip('no recent renewal or good ticket'); continue; }\n\n    const trigger = renewalTrigger ? 'renewal' : 'ticket';\n    const triggerText = renewalTrigger\n      ? `renewed ${renewed} day${renewed === 1 ? '' : 's'} ago`\n      : `support ticket closed ${ticketClosed} day${ticketClosed === 1 ? '' : 's'} ago with CSAT ${csat}/5`;\n\n    picked.push({\n      companyId: String(company.id),\n      name,\n      contactEmail: p.review_contact_email,\n      contactFirstName: p.review_contact_first_name || 'there',\n      usage,\n      trigger,\n      reason: `${triggerText}, usage ${usage}`,\n    });\n  }\n\n  picked.sort((a, b) => b.usage - a.usage);\n  return { picked, skipped };\n}\n\n// Follow-up and reporting rules. Embedded in n8n Code nodes by build.mjs, tested by test_eligibility.mjs.\n\nconst REMINDER_AFTER_DAYS = 5;\n\n// Customers who were asked 5+ days ago, have not clicked, and have not had a reminder yet.\n// daysAgoFn is daysAgo from eligibility.js.\nfunction dueForReminder(companies, today, daysAgoFn) {\n  const due = [];\n  for (const company of companies || []) {\n    const p = company.properties || {};\n    if (p.review_status !== 'asked') continue;\n    if (String(p.review_reminder_sent) === 'true') continue;\n    if (!p.review_contact_email) continue;\n    const asked = daysAgoFn(p.last_review_ask_date, today);\n    if (asked === null || asked < REMINDER_AFTER_DAYS) continue;\n    due.push({\n      companyId: String(company.id),\n      name: p.name || `Company ${company.id}`,\n      contactEmail: p.review_contact_email,\n      contactFirstName: p.review_contact_first_name || 'there',\n      askedDaysAgo: asked,\n    });\n  }\n  return due;\n}\n\n// Totals to date. Someone who clicked was also asked; someone who reviewed also clicked.\nfunction summarize(companies) {\n  const count = { pending: 0, skipped: 0, asked: 0, clicked: 0, reviewed: 0 };\n  for (const company of companies || []) {\n    const status = (company.properties || {}).review_status;\n    if (status in count) count[status] += 1;\n  }\n  const asked = count.asked + count.clicked + count.reviewed;\n  const clicked = count.clicked + count.reviewed;\n  const pct = (n) => (asked ? `${Math.round((n / asked) * 100)}%` : 'n/a');\n  const text = [\n    '*Review program, totals to date*',\n    `Asked: ${asked}`,\n    `Clicked the review link: ${clicked} (${pct(clicked)})`,\n    `Reviewed: ${count.reviewed} (${pct(count.reviewed)})`,\n    `Waiting for approval: ${count.pending}. Rejected by reviewer: ${count.skipped}.`,\n  ].join('\\n');\n  return { asked, clicked, reviewed: count.reviewed, pending: count.pending, skipped: count.skipped, text };\n}\n\n// Asked 5+ days ago, no click, no reminder yet. Each customer gets at most one reminder, ever.\nconst cfg = $('Config').first().json;\nconst due = dueForReminder($input.first().json.results || [], $now.toFormat('yyyy-MM-dd'), daysAgo);\nreturn due.map((c) => ({\n  json: {\n    ...c,\n    subject: `A quick reminder from ${cfg.vendorName}`,\n    emailText: `Hi ${c.contactFirstName},\\n\\nA short reminder in case my last note got buried: if you have five minutes, an honest review on G2 would mean a lot to us. This is the only reminder I will send.\\n\\nLeave a review: ${cfg.trackingBaseUrl}?company=${encodeURIComponent(c.companyId)}\\n\\n${cfg.senderName}`,\n  },\n}));"
+      },
+      "name": "Who is due one reminder?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "id": "who-is-due-one-reminder-"
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.hubapi.com/crm/v3/objects/companies/{{ $json.companyId }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: { review_reminder_sent: 'true' } }) }}",
+        "options": {}
+      },
+      "name": "Mark reminder sent",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        0
+      ],
+      "id": "mark-reminder-sent"
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Who is due one reminder?').item.json.contactEmail }}",
+        "subject": "={{ $('Who is due one reminder?').item.json.subject }}",
+        "emailType": "text",
+        "message": "={{ $('Who is due one reminder?').item.json.emailText }}",
+        "options": {
+          "appendAttribution": false,
+          "senderName": "={{ $('Config').first().json.senderName }}"
+        }
+      },
+      "name": "Send reminder",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1100,
+        0
+      ],
+      "id": "send-reminder"
+    }
+  ],
+  "connections": {
+    "Every day at 10am": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Get customers already asked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get customers already asked": {
+      "main": [
+        [
+          {
+            "node": "Who is due one reminder?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Who is due one reminder?": {
+      "main": [
+        [
+          {
+            "node": "Mark reminder sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark reminder sent": {
+      "main": [
+        [
+          {
+            "node": "Send reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
