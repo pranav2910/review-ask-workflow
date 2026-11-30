@@ -316,7 +316,29 @@
         0
       ],
       "id": "send-review-ask",
-      "onError": "continueRegularOutput"
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Config').first().json.slackChannelId }}"
+        },
+        "text": "={{ ':warning: The review ask to *' + $('One customer at a time').first().json.name + '* was approved but the email did NOT send: ' + ($json.error?.message ?? $json.error ?? 'unknown error') + '. They are marked asked and will not be asked again automatically.' }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "name": "Report failed send",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2860,
+        180
+      ],
+      "id": "report-failed-send"
     },
     {
       "parameters": {
@@ -499,10 +521,28 @@
             "type": "main",
             "index": 0
           }
+        ],
+        [
+          {
+            "node": "Report failed send",
+            "type": "main",
+            "index": 0
+          }
         ]
       ]
     },
     "Mark skipped": {
+      "main": [
+        [
+          {
+            "node": "One customer at a time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Report failed send": {
       "main": [
         [
           {

@@ -170,8 +170,13 @@ return {
     setProps('Mark asked', [branch * 220, 0], "$('One customer at a time').first().json.companyId",
       `{ review_status: 'asked', last_review_ask_date: ${today}, review_reminder_sent: 'false' }`,
       { notes: 'Written before the email goes out. If sending fails, the customer is never asked twice.', notesInFlow: true }),
-    // If one send fails, carry on with the next customer. This one stays 'asked', so they are never asked twice.
-    { ...gmail('Send review ask', [(branch + 1) * 220, 0], "$('One customer at a time').first().json"), onError: 'continueRegularOutput' },
+    // If one send fails, say so in Slack and carry on with the next customer. This one stays 'asked', so they are never asked twice.
+    { ...gmail('Send review ask', [(branch + 1) * 220, 0], "$('One customer at a time').first().json"), onError: 'continueErrorOutput' },
+    node('Report failed send', 'n8n-nodes-base.slack', 2.3, [(branch + 2) * 220, 180], {
+      select: 'channel', channelId: slackChannel,
+      text: "={{ ':warning: The review ask to *' + $('One customer at a time').first().json.name + '* was approved but the email did NOT send: ' + ($json.error?.message ?? $json.error ?? 'unknown error') + '. They are marked asked and will not be asked again automatically.' }}",
+      otherOptions: { includeLinkToWorkflow: false },
+    }),
     setProps('Mark skipped', [branch * 220, 180], "$('One customer at a time').first().json.companyId", "{ review_status: 'skipped' }"),
   );
 
@@ -189,6 +194,7 @@ return {
     ['Approved?', 'Mark asked', 0], ['Mark asked', 'Send review ask'],
     ['Approved?', 'Mark skipped', 1],
     ['Send review ask', 'One customer at a time'], ['Mark skipped', 'One customer at a time'],
+    ['Send review ask', 'Report failed send', 1], ['Report failed send', 'One customer at a time'],
   ]);
 }
 
