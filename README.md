@@ -28,7 +28,7 @@ flowchart LR
   B --> C[Rules: pick happy customers]
   C --> D[Max 10 per day]
   D --> E[Claude drafts a 3-sentence ask]
-  E --> F[Slack: a person approves or skips]
+  E --> F[Slack: a person approves or skips, one customer at a time]
   F -- Send it --> G[HubSpot: asked] --> H[Gmail: send]
   F -- Skip --> I[HubSpot: skipped]
   H -.-> J[Customer clicks link] --> K[HubSpot: clicked] --> L[Redirect to review page]
@@ -66,7 +66,7 @@ Each pick carries its reason (for example "renewed 12 days ago, usage 86"), whic
 
 You need: a free HubSpot developer test account, a Slack workspace you own, a Gmail account, and an Anthropic API key.
 
-1. **Seed HubSpot.** Create a private app in the test account with scopes `crm.objects.companies.read`, `crm.objects.companies.write`, `crm.schemas.companies.write`. Then:
+1. **Seed HubSpot.** Create a service key (or private app) in the test account with scopes `crm.objects.companies.read`, `crm.objects.companies.write`, `crm.schemas.companies.write`. Then:
    ```bash
    HUBSPOT_TOKEN=your-token DEMO_EMAIL=you@gmail.com python3 seed_hubspot.py
    ```
@@ -76,9 +76,11 @@ You need: a free HubSpot developer test account, a Slack workspace you own, a Gm
    GENERIC_TIMEZONE=America/Los_Angeles npx n8n
    ```
 3. **Import** the four files in `workflows/` (n8n menu, Import from file).
-4. **Add credentials** in n8n: HubSpot App Token, Anthropic, Slack (bot with `chat:write`, invited to your channel), Gmail OAuth2. Open each node that shows a warning and pick the credential.
+4. **Add credentials** in n8n: HubSpot Service Key (called HubSpot App Token in older n8n), Anthropic, Slack (bot with `chat:write`, invited to your channel), Gmail OAuth2. Open each node that shows a warning and pick the credential.
 5. **Edit the Config node** in each workflow: Slack channel id, your name, vendor name, review page URL.
 6. **Publish** `2_track_click` so the email link works. Run the others with "Run manually".
+
+To run the demo again, `HUBSPOT_TOKEN=your-token python3 reset_demo.py` puts the four demo customers back to "not yet asked".
 
 Everything runs on `localhost:5678`, so approve in Slack and click the email link on the same machine.
 
@@ -96,11 +98,13 @@ Checks the rules against the seed data: the four designed-to-qualify customers a
 
 - All four workflows import into n8n 2.49.8 and run to the end against a local stand-in for the HubSpot and Claude APIs, with the Slack and Gmail nodes swapped for stubs. That run confirmed the picks, the `pending` → `asked` / `skipped` updates, the template fallback, the single reminder, the report numbers, and the click webhook (first click marks `clicked`, a second click changes nothing, a bad id still redirects).
 
+- Against a real HubSpot test account (with a service key): `seed_hubspot.py` created the properties and the 40 companies, and workflow 1 read them, picked the four expected customers, and wrote `pending` and `asked` back.
+- A real Slack approval message and button press for one customer, and a real Claude draft.
+
 ### What has not been verified yet
 
-- A run against a real HubSpot account, including `seed_hubspot.py` creating the properties.
-- The real Slack approval buttons and the real Gmail send.
-- A real Claude response.
+- The Slack approval inside the one-customer-at-a-time loop (four approvals in one run). The first real run showed that n8n's Slack approval step only handles one item per run, which is why the loop was added.
+- A real Gmail send, the reminder, the weekly report, and the click link against real accounts.
 
 ## Limits
 

@@ -150,13 +150,15 @@ return {
     emailText: \`\${drafted || template}\\n\\nLeave a review: \${link}\\n\\n\${cfg.senderName}\`,
   },
 };`, 'runOnceForEachItem'),
+    // Slack's approval step handles one item per run, so each customer goes through the rest on their own.
+    node('One customer at a time', 'n8n-nodes-base.splitInBatches', 3, at(), { batchSize: 1, options: {} }),
     setProps('Mark pending approval', at(), "$json.companyId", "{ review_status: 'pending' }",
       { notes: 'Stops tomorrow\'s run from proposing the same customer while this one waits in Slack.', notesInFlow: true }),
     node('Ask a human in Slack', 'n8n-nodes-base.slack', 2.3, at(), {
       operation: 'sendAndWait',
       select: 'channel',
       channelId: slackChannel,
-      message: "=Review ask for *{{ $('Build email').item.json.name }}*\nWhy now: {{ $('Build email').item.json.reason }}\nTo: {{ $('Build email').item.json.contactEmail }} (drafted by {{ $('Build email').item.json.draftedBy }})\n\n{{ $('Build email').item.json.emailText }}",
+      message: "=Review ask for *{{ $('One customer at a time').first().json.name }}*\nWhy now: {{ $('One customer at a time').first().json.reason }}\nTo: {{ $('One customer at a time').first().json.contactEmail }} (drafted by {{ $('One customer at a time').first().json.draftedBy }})\n\n{{ $('One customer at a time').first().json.emailText }}",
       responseType: 'approval',
       approvalOptions: { values: { approvalType: 'double', approveLabel: 'Send it', disapproveLabel: 'Skip' } },
       options: { appendAttribution: false },
@@ -165,11 +167,12 @@ return {
   ];
   const branch = col;
   nodes.push(
-    setProps('Mark asked', [branch * 220, 0], "$('Build email').item.json.companyId",
+    setProps('Mark asked', [branch * 220, 0], "$('One customer at a time').first().json.companyId",
       `{ review_status: 'asked', last_review_ask_date: ${today}, review_reminder_sent: 'false' }`,
       { notes: 'Written before the email goes out. If sending fails, the customer is never asked twice.', notesInFlow: true }),
-    gmail('Send review ask', [(branch + 1) * 220, 0], "$('Build email').item.json"),
-    setProps('Mark skipped', [branch * 220, 180], "$('Build email').item.json.companyId", "{ review_status: 'skipped' }"),
+    // If one send fails, carry on with the next customer. This one stays 'asked', so they are never asked twice.
+    { ...gmail('Send review ask', [(branch + 1) * 220, 0], "$('One customer at a time').first().json"), onError: 'continueRegularOutput' },
+    setProps('Mark skipped', [branch * 220, 180], "$('One customer at a time').first().json.companyId", "{ review_status: 'skipped' }"),
   );
 
   return workflow('Review ask 1: pick and ask', nodes, [
@@ -179,11 +182,13 @@ return {
     ['Pick happy customers', 'Max 10 per day'],
     ['Max 10 per day', 'Draft ask with Claude'],
     ['Draft ask with Claude', 'Build email'],
-    ['Build email', 'Mark pending approval'],
+    ['Build email', 'One customer at a time'],
+    ['One customer at a time', 'Mark pending approval', 1],
     ['Mark pending approval', 'Ask a human in Slack'],
     ['Ask a human in Slack', 'Approved?'],
     ['Approved?', 'Mark asked', 0], ['Mark asked', 'Send review ask'],
     ['Approved?', 'Mark skipped', 1],
+    ['Send review ask', 'One customer at a time'], ['Mark skipped', 'One customer at a time'],
   ]);
 }
 
