@@ -2,7 +2,7 @@
 
 A working demo of one GTM engineering fix: ask happy customers for a review at the right moment, with a human approving every email, and track who responded.
 
-**[Watch the 1-minute walkthrough](https://drive.google.com/file/d/1_MGlW_YhMN_5CrWRAE8d0Xt6MD2BILuZ/view?usp=sharing)** (silent, captioned; plays in the browser). The same video is in [`demo/`](demo/review-ask-workflow-demo.mp4). It is an edited walkthrough built from screenshots of a real run on real HubSpot, Slack and Gmail accounts.
+**[Watch the 1-minute walkthrough](https://drive.google.com/file/d/1_MGlW_YhMN_5CrWRAE8d0Xt6MD2BILuZ/view?usp=sharing)** (silent, captioned; plays in the browser). You can also [download the file](https://github.com/pranav2910/review-ask-workflow/raw/main/demo/review-ask-workflow-demo.mp4). It is an edited walkthrough built from screenshots of a real run on real HubSpot, Slack and Gmail accounts.
 
 ## Why I built this
 
