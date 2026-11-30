@@ -79,5 +79,16 @@ assert.deepEqual([totals.asked, totals.clicked, totals.reviewed], [4, 2, 1]);
 assert.match(totals.text, /Clicked the review link: 2 \(50%\)/);
 assert.match(summarize([]).text, /n\/a/, 'no divide by zero when nobody has been asked');
 
+// 7. Email formatting: paragraphs, a labelled link, a three-line signature, and nothing from the draft can inject HTML.
+const { formatEmail } = createRequire(import.meta.url)('./src/email.js');
+const mail = formatEmail('Hi Jordan,\n\nThanks for renewing <b>with</b> us & staying.', 'http://x.test/c?company=1&a=2', { name: 'Pat Lee', title: 'Customer Success', company: 'Acme Security' });
+assert.equal(mail.text, 'Hi Jordan,\n\nThanks for renewing <b>with</b> us & staying.\n\nLeave a review on G2: http://x.test/c?company=1&a=2\n\nThank you,\nPat Lee\nCustomer Success, Acme Security');
+assert.match(mail.html, /<p[^>]*>Hi Jordan,<\/p>/);
+assert.match(mail.html, /renewing &lt;b&gt;with&lt;\/b&gt; us &amp; staying\./, 'draft text is escaped');
+assert.match(mail.html, /<a href="http:\/\/x\.test\/c\?company=1&amp;a=2"[^>]*>Leave a review on G2<\/a>/);
+assert.match(mail.html, /Thank you,<br>Pat Lee<br>Customer Success, Acme Security/);
+assert.equal((mail.html.match(/<p /g) || []).length, 4, 'greeting, body, link, signature');
+assert.match(formatEmail('Hi A,\n\nOne.', 'http://x', { name: 'Pat' }).text, /Thank you,\nPat$/, 'title and company are optional');
+
 console.log(`ok: ${picked.length} picked, ${skipped.length} skipped out of ${companies.length}`);
 for (const p of picked) console.log(`  pick  ${p.name}: ${p.reason}`);

@@ -8,6 +8,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const src = (file) => readFileSync(join(here, 'src', file), 'utf8').replace(/^module\.exports.*$/m, '').trim();
 const eligibility = src('eligibility.js');
 const report = src('report.js');
+const email = src('email.js');
 
 const HUBSPOT = 'https://api.hubapi.com/crm/v3/objects/companies';
 const PROPS = [
@@ -64,8 +65,8 @@ const gmail = (name, position, from) =>
   node(name, 'n8n-nodes-base.gmail', 2.1, position, {
     sendTo: `={{ ${from}.contactEmail }}`,
     subject: `={{ ${from}.subject }}`,
-    emailType: 'text',
-    message: `={{ ${from}.emailText }}`,
+    emailType: 'html',
+    message: `={{ ${from}.emailHtml }}`,
     options: { appendAttribution: false, senderName: "={{ $('Config').first().json.senderName }}" },
   });
 
@@ -102,7 +103,8 @@ function pickAndAsk() {
     (col = 1, config(at(), [
       str('slackChannelId', 'C0123456789'),
       str('trackingBaseUrl', 'http://localhost:5678/webhook/review-click'),
-      str('senderName', 'Your Name, Customer Success'),
+      str('senderName', 'Your Name'),
+      str('senderTitle', 'Customer Success'),
       str('vendorName', 'Acme Security'),
     ])),
     search('Get customers not yet asked', at(), { propertyName: 'review_status', operator: 'EQ', value: 'none' }),
@@ -134,7 +136,9 @@ return picked.map((p) => ({ json: p }));`),
 }) }}`,
       options: {},
     }, { onError: 'continueRegularOutput', notes: 'If this call fails or is declined, the next node uses a fixed template instead.', notesInFlow: true }),
-    code('Build email', at(), `// Pair Claude's draft with the customer it was written for, then add the tracked link and signature.
+    code('Build email', at(), `${email}
+
+// Pair Claude's draft with the customer it was written for, then add the tracked link and signature.
 const cfg = $('Config').first().json;
 const customer = $('Max 10 per day').item.json;
 
@@ -143,20 +147,26 @@ const drafted = $json.stop_reason === 'refusal' ? '' : blocks.filter((b) => b.ty
 const template = \`Hi \${customer.contactFirstName},\\n\\nThank you for being a customer of \${cfg.vendorName}. If you have five minutes, an honest review on G2 would help other security teams decide whether we are right for them. We read every one.\`;
 
 const link = \`\${cfg.trackingBaseUrl}?company=\${encodeURIComponent(customer.companyId)}\`;
+const formatted = formatEmail(drafted || template, link, { name: cfg.senderName, title: cfg.senderTitle, company: cfg.vendorName });
 return {
   json: {
     ...customer,
     draftedBy: drafted ? 'claude' : 'template',
     subject: \`Would you share your experience with \${cfg.vendorName}?\`,
-    emailText: \`\${drafted || template}\\n\\nLeave a review: \${link}\\n\\n\${cfg.senderName}\`,
+    emailText: formatted.text,
+    emailHtml: formatted.html,
   },
 };`, 'runOnceForEachItem'),
     // Everyone picked is marked pending up front, before anyone waits in Slack, so a second run cannot pick them again.
     setProps('Mark pending approval', at(), "$json.companyId", "{ review_status: 'pending' }",
-      { notes: 'Stops another run from proposing the same customers while these wait in Slack.', notesInFlow: true }),
+      { notes: 'Stops another run from proposing the same customers while these wait in Slack.', notesInFlow: true, onError: 'continueErrorOutput' }),
     code('Keep email data', at(), `// The HubSpot step returns HubSpot records. Hand on the drafted emails instead, with the settings workflow 1b needs.
+// Only customers HubSpot confirmed as pending go on. If HubSpot failed for one, they stay "not yet asked" and are picked again next run.
 const cfg = $('Config').first().json;
-return $('Build email').all().map((item) => ({ json: { ...item.json, slackChannelId: cfg.slackChannelId, senderName: cfg.senderName } }));`),
+const marked = new Set($input.all().map((item) => String(item.json.id)));
+return $('Build email').all()
+  .filter((item) => marked.has(String(item.json.companyId)))
+  .map((item) => ({ json: { ...item.json, slackChannelId: cfg.slackChannelId, senderName: cfg.senderName } }));`),
     // Each customer gets their own run of workflow 1b, so each Slack message has its own buttons.
     // Inside one run, n8n gives every approval message the same button link, and an old button would approve the next customer.
     node('Start one approval per customer', 'n8n-nodes-base.executeWorkflow', 1.2, at(), {
@@ -204,14 +214,19 @@ function approveAndSend() {
   nodes.push(
     setProps('Mark asked', [branch * 220, 0], `${one}.companyId`,
       `{ review_status: 'asked', last_review_ask_date: ${today}, review_reminder_sent: 'false' }`,
-      { notes: 'Written before the email goes out. If sending fails, the customer is never asked twice.', notesInFlow: true }),
+      { notes: 'Written before the email goes out. If sending fails, the customer is never asked twice.', notesInFlow: true, onError: 'continueErrorOutput' }),
+    node('Report failed update', 'n8n-nodes-base.slack', 2.3, [(branch + 1) * 220, 360], {
+      select: 'channel', channelId: channel,
+      text: `={{ ':warning: The review ask to *' + ${one}.name + '* was approved, but HubSpot could not be updated, so the email was NOT sent: ' + ($json.error?.message ?? $json.error ?? 'unknown error') + '. They are still marked pending.' }}`,
+      otherOptions: { includeLinkToWorkflow: false },
+    }),
     // If the send fails, say so in Slack. The customer stays 'asked', so they are never asked twice.
     {
       ...node('Send review ask', 'n8n-nodes-base.gmail', 2.1, [(branch + 1) * 220, 0], {
         sendTo: `={{ ${one}.contactEmail }}`,
         subject: `={{ ${one}.subject }}`,
-        emailType: 'text',
-        message: `={{ ${one}.emailText }}`,
+        emailType: 'html',
+        message: `={{ ${one}.emailHtml }}`,
         options: { appendAttribution: false, senderName: `={{ ${one}.senderName }}` },
       }),
       onError: 'continueErrorOutput',
@@ -229,6 +244,7 @@ function approveAndSend() {
     ['Ask a human in Slack', 'Approved?'],
     ['Approved?', 'Mark asked', 0], ['Mark asked', 'Send review ask'],
     ['Approved?', 'Mark skipped', 1],
+    ['Mark asked', 'Report failed update', 1],
     ['Send review ask', 'Report failed send', 1],
   ]);
 }
@@ -270,7 +286,8 @@ function reminder() {
     node('Run manually', 'n8n-nodes-base.manualTrigger', 1, [0, 180]),
     (col = 1, config(at(), [
       str('trackingBaseUrl', 'http://localhost:5678/webhook/review-click'),
-      str('senderName', 'Your Name, Customer Success'),
+      str('senderName', 'Your Name'),
+      str('senderTitle', 'Customer Success'),
       str('vendorName', 'Acme Security'),
     ])),
     search('Get customers already asked', at(), { propertyName: 'review_status', operator: 'EQ', value: 'asked' }),
@@ -278,17 +295,20 @@ function reminder() {
 
 ${report}
 
+${email}
+
 // Asked 5+ days ago, no click, no reminder yet. Each customer gets at most one reminder, ever.
 const cfg = $('Config').first().json;
 const due = dueForReminder($input.first().json.results || [], ${today}, daysAgo);
-return due.map((c) => ({
-  json: {
-    ...c,
-    subject: \`A quick reminder from \${cfg.vendorName}\`,
-    emailText: \`Hi \${c.contactFirstName},\\n\\nA short reminder in case my last note got buried: if you have five minutes, an honest review on G2 would mean a lot to us. This is the only reminder I will send.\\n\\nLeave a review: \${cfg.trackingBaseUrl}?company=\${encodeURIComponent(c.companyId)}\\n\\n\${cfg.senderName}\`,
-  },
-}));`),
-    setProps('Mark reminder sent', at(), '$json.companyId', "{ review_reminder_sent: 'true' }"),
+return due.map((c) => {
+  const body = \`Hi \${c.contactFirstName},\\n\\nA short reminder in case my last note got buried: if you have five minutes, an honest review on G2 would mean a lot to us. This is the only reminder I will send.\`;
+  const link = \`\${cfg.trackingBaseUrl}?company=\${encodeURIComponent(c.companyId)}\`;
+  const formatted = formatEmail(body, link, { name: cfg.senderName, title: cfg.senderTitle, company: cfg.vendorName });
+  return { json: { ...c, subject: \`A quick reminder from \${cfg.vendorName}\`, emailText: formatted.text, emailHtml: formatted.html } };
+});`),
+    // Only customers HubSpot confirmed as marked get the email. One HubSpot failure does not stop the others,
+    // and that customer is simply picked up again on the next run.
+    setProps('Mark reminder sent', at(), '$json.companyId', "{ review_reminder_sent: 'true' }", { onError: 'continueErrorOutput' }),
     // One address that fails must not stop the other reminders. That customer is still marked, so they never get two.
     { ...gmail('Send reminder', at(), "$('Who is due one reminder?').item.json"), onError: 'continueRegularOutput' },
   ];

@@ -101,14 +101,37 @@
       ],
       "id": "mark-asked",
       "notes": "Written before the email goes out. If sending fails, the customer is never asked twice.",
-      "notesInFlow": true
+      "notesInFlow": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('One customer from workflow 1').first().json.slackChannelId }}"
+        },
+        "text": "={{ ':warning: The review ask to *' + $('One customer from workflow 1').first().json.name + '* was approved, but HubSpot could not be updated, so the email was NOT sent: ' + ($json.error?.message ?? $json.error ?? 'unknown error') + '. They are still marked pending.' }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "name": "Report failed update",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        880,
+        360
+      ],
+      "id": "report-failed-update"
     },
     {
       "parameters": {
         "sendTo": "={{ $('One customer from workflow 1').first().json.contactEmail }}",
         "subject": "={{ $('One customer from workflow 1').first().json.subject }}",
-        "emailType": "text",
-        "message": "={{ $('One customer from workflow 1').first().json.emailText }}",
+        "emailType": "html",
+        "message": "={{ $('One customer from workflow 1').first().json.emailHtml }}",
         "options": {
           "appendAttribution": false,
           "senderName": "={{ $('One customer from workflow 1').first().json.senderName }}"
@@ -213,6 +236,13 @@
         [
           {
             "node": "Send review ask",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report failed update",
             "type": "main",
             "index": 0
           }

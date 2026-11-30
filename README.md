@@ -55,6 +55,8 @@ A customer is asked only if all of these are true (`src/eligibility.js`):
 - Never asked before, or last asked more than 180 days ago
 - Has a usable contact email
 
+The email is short on purpose: a greeting, one paragraph that mentions the customer's own recent moment, a labelled link, and a signature (`src/email.js`). The approver sees the same text in Slack before it goes out.
+
 Each pick carries its reason (for example "renewed 12 days ago, usage 86"), which the reviewer sees in Slack.
 
 ### Guardrails
@@ -62,6 +64,7 @@ Each pick carries its reason (for example "renewed 12 days ago, usage 86"), whic
 - **Nothing sends without a person.** Every first ask waits for "Send it" or "Skip" in Slack. The reminder is a fixed template and is not re-approved.
 - **Each customer has their own buttons.** Pressing a button twice, or pressing an old one, does nothing. (An earlier version ran all approvals in one loop, and testing showed an old "Send it" button approved the next customer. That is why approval is its own workflow.)
 - **No double asks.** Everyone picked is marked `pending` before any Slack message goes out, and `asked` before the email goes out. A second run while approvals are waiting picks nobody twice. If sending fails, they are not asked again.
+- **HubSpot can fail safely.** If HubSpot cannot record a step, the email for that customer is not sent, and other customers are not affected.
 - **Claude can fail safely.** If the Claude call errors or is declined, a fixed template is used instead.
 - **A failed send is reported.** If an approved email fails to send, a warning is posted in Slack.
 - **Max 10 asks per day.**
@@ -82,7 +85,7 @@ You need: a free HubSpot developer test account, a Slack workspace you own, a Gm
    ```
 3. **Import** the five files in `workflows/` (n8n menu, Import from file).
 4. **Add credentials** in n8n: HubSpot Service Key (called HubSpot App Token in older n8n), Anthropic, Slack (bot with `chat:write`, invited to your channel), Gmail OAuth2. Open each node that shows a warning and pick the credential.
-5. **Edit the Config node** in each workflow: Slack channel id, your name, vendor name, review page URL.
+5. **Edit the Config node** in each workflow: Slack channel id, your name and title, vendor name, review page URL.
 6. **Connect workflow 1 to 1b.** Publish `1b_approve_and_send` first. Then open `1_pick_and_ask`, open the last node ("Start one approval per customer"), and pick "Review ask 1b: approve and send" from the list.
 7. **Publish** `2_track_click` so the email link works. Run the others with "Run manually".
 
@@ -123,15 +126,29 @@ Run against a real HubSpot test account, a real Slack workspace, real Gmail, and
 | Reminder | Asked 5 days ago (due), 4 days ago, already reminded, clicked, no email, malformed email; then a second run | One reminder sent, to the one due; second run sent nothing |
 | Weekly report | Slack summary compared with totals computed from HubSpot | Matched (13 asked, 4 clicked, 1 reviewed, 1 rejected) |
 | Emails | Checked in the inbox | One per approval, none for skipped or excluded customers |
+| Email format | Opened in Gmail | HTML email with greeting, one paragraph, a labelled review link, and a three-line signature; sender shows as the person's name |
+| More than 10 eligible | 12 customers made eligible | Exactly 10 asked, highest usage first; the other 2 left for the next run |
+| Schedules | Workflows 1, 3 and 4 published with their trigger times moved a few minutes ahead | All three fired by themselves and did the right thing |
 
 Testing on real accounts found five problems that the local stand-in had missed, all fixed: the Slack approval step handles one item per run; a failed send looked like a success; n8n's editor replaced the click link's path on import; a second run could re-ask customers still waiting in Slack; and inside one run every approval message shared the same button link, so an old button approved the next customer.
 
-### What has not been verified on real accounts
+### Tested against the local stand-in only
 
-- More than 10 eligible customers in one run (the cap is n8n's built-in Limit node).
-- Claude declining to write a draft. It passes against the local stand-in.
-- HubSpot failing in the middle of a run. Not tested.
-- The scheduled triggers firing on their own. Every run so far was started by hand.
+These need a failure that cannot be caused on demand on real services, so they run against a local stand-in for the HubSpot and Claude APIs inside a real n8n.
+
+| Case | Result |
+|---|---|
+| Claude declines to write a draft, or errors | The fixed template is used |
+| HubSpot search fails | Run stops, nothing changes |
+| HubSpot fails marking one customer `pending` | That customer is not asked and is picked again next run; the others carry on |
+| HubSpot fails marking a customer `asked` after approval | No email is sent, a Slack warning is posted, the customer stays `pending` |
+| HubSpot fails marking one reminder | That customer gets no email and is retried next run; the other reminders go out |
+| HubSpot fails recording a click | The customer is still redirected to the review page |
+
+### What has not been verified
+
+- The schedules at their real times (9am, 10am, Monday 9am) over several days. They were tested with the times moved to a few minutes ahead.
+- `reset_demo.py` in its current form against real HubSpot. It passes against the stand-in.
 
 ## Limits
 
