@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Put the four demo customers back to "not yet asked" so the demo can be run again.
+"""Put the demo back to its starting state so it can be run again.
 
-Only touches the four designed-to-qualify companies created by seed_hubspot.py.
+Only touches eight companies created by seed_hubspot.py: the four designed-to-qualify
+customers go back to "not yet asked", and the four with history get their history back
+(one reviewed, one clicked, one asked 7 days ago and due a reminder, one asked 2 days ago).
 
 Usage:
     python3 reset_demo.py                      # asks for the key
@@ -11,10 +13,20 @@ Usage:
 import getpass
 import os
 import sys
+from datetime import date, timedelta
 
 from seed_hubspot import NAMES, call
 
-DEMO_PICKS = NAMES[:4]
+def start_state(today: date) -> dict:
+    """name -> the review fields that company starts the demo with. Mirrors seed_hubspot.py."""
+    ago = lambda days: (today - timedelta(days=days)).isoformat()
+    fresh = {"review_status": "none", "last_review_ask_date": "", "review_reminder_sent": "false"}
+    state = {name: dict(fresh) for name in NAMES[:4]}
+    state[NAMES[8]] = {"review_status": "reviewed", "last_review_ask_date": ago(40), "review_reminder_sent": "false"}
+    state[NAMES[9]] = {"review_status": "clicked", "last_review_ask_date": ago(9), "review_reminder_sent": "false"}
+    state[NAMES[10]] = {"review_status": "asked", "last_review_ask_date": ago(7), "review_reminder_sent": "false"}
+    state[NAMES[11]] = {"review_status": "asked", "last_review_ask_date": ago(2), "review_reminder_sent": "false"}
+    return state
 
 
 def main() -> int:
@@ -26,9 +38,10 @@ def main() -> int:
         print("No key given. Nothing was changed.", file=sys.stderr)
         return 2
 
+    state = start_state(date.today())
     status, body = call("POST", "/crm/v3/objects/companies/search", token, {
         "filterGroups": [{"filters": [
-            {"propertyName": "name", "operator": "IN", "values": DEMO_PICKS},
+            {"propertyName": "name", "operator": "IN", "values": list(state)},
             {"propertyName": "review_status", "operator": "HAS_PROPERTY"},
         ]}],
         "properties": ["name", "review_status"],
@@ -40,13 +53,11 @@ def main() -> int:
 
     for company in body.get("results", []):
         props = company["properties"]
-        status, patched = call("PATCH", f"/crm/v3/objects/companies/{company['id']}", token, {"properties": {
-            "review_status": "none", "last_review_ask_date": "", "review_reminder_sent": "false",
-        }})
+        status, patched = call("PATCH", f"/crm/v3/objects/companies/{company['id']}", token, {"properties": state[props["name"]]})
         if status != 200:
             print(f"Could not reset {props['name']}: {status} {patched.get('message')}", file=sys.stderr)
             return 1
-        print(f"reset {props['name']} (was {props['review_status']})")
+        print(f"reset {props['name']}: {props['review_status']} -> {state[props['name']]['review_status']}")
     return 0
 
 

@@ -1,0 +1,219 @@
+{
+  "name": "Review ask TEST helper (not part of the product)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "review-test",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Test request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "test-request",
+      "webhookId": "0b0e7c52-3f1d-4d5e-8a43-9c2f6e1d7b20"
+    },
+    {
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "options": {},
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/companies/search",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"filterGroups\": [\n    {\n      \"filters\": [\n        {\n          \"propertyName\": \"review_status\",\n          \"operator\": \"HAS_PROPERTY\"\n        }\n      ]\n    }\n  ],\n  \"properties\": [\n    \"name\",\n    \"domain\",\n    \"renewal_date\",\n    \"usage_score\",\n    \"last_ticket_csat\",\n    \"last_ticket_closed_date\",\n    \"open_tickets\",\n    \"review_status\",\n    \"last_review_ask_date\",\n    \"review_reminder_sent\",\n    \"review_contact_email\",\n    \"review_contact_first_name\"\n  ],\n  \"limit\": 100\n}"
+      },
+      "name": "Get demo companies",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        0
+      ],
+      "id": "get-demo-companies"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Eligibility rules for the review ask.\n// This exact code is embedded in the n8n Code node by build.mjs, and tested by test_eligibility.mjs.\n\nconst RULES = {\n  renewalWindowDays: 30, // renewed within the last 30 days\n  ticketWindowDays: 7, // good ticket closed within the last 7 days\n  minCsat: 4, // CSAT 4 or 5 counts as a good ticket outcome\n  minUsage: 70, // usage score out of 100\n  cooldownDays: 180, // never ask the same customer twice within 180 days\n};\n\n// Whole days between a \"YYYY-MM-DD\" date (or epoch ms) and today (\"YYYY-MM-DD\", in the\n// workflow's own timezone, so \"12 days ago\" means 12 calendar days for the person running it).\n// Null if missing or unparseable.\nfunction daysAgo(value, today) {\n  if (value === null || value === undefined || value === '') return null;\n  const t = /^\\d+$/.test(String(value)) ? Number(value) : Date.parse(String(value).slice(0, 10) + 'T00:00:00Z');\n  if (Number.isNaN(t)) return null;\n  const todayMs = Date.parse(String(today).slice(0, 10) + 'T00:00:00Z');\n  return Math.floor((todayMs - t) / 86400000);\n}\n\nfunction num(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const n = Number(value);\n  return Number.isNaN(n) ? null : n;\n}\n\n// \"today\", \"1 day ago\", \"12 days ago\"\nfunction when(days) {\n  return days === 0 ? 'today' : `${days} day${days === 1 ? '' : 's'} ago`;\n}\n\n// companies: HubSpot search results, each { id, properties: {...} }\nfunction pickEligible(companies, today) {\n  const picked = [];\n  const skipped = [];\n\n  for (const company of companies || []) {\n    const p = company.properties || {};\n    const name = p.name || `Company ${company.id}`;\n    const skip = (why) => skipped.push({ companyId: company.id, name, why });\n\n    const status = p.review_status || 'none';\n    if (status !== 'none') { skip(`review status is \"${status}\"`); continue; }\n    if (!p.review_contact_email) { skip('no contact email'); continue; }\n    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(String(p.review_contact_email).trim())) { skip('no valid contact email'); continue; }\n\n    const openTickets = num(p.open_tickets) || 0;\n    if (openTickets > 0) { skip(`${openTickets} open ticket(s)`); continue; }\n\n    const usage = num(p.usage_score);\n    if (usage === null || usage < RULES.minUsage) { skip(`usage ${usage === null ? 'unknown' : usage} is below ${RULES.minUsage}`); continue; }\n\n    const lastAsk = daysAgo(p.last_review_ask_date, today);\n    if (lastAsk !== null && lastAsk < RULES.cooldownDays) { skip(`already asked ${lastAsk} days ago`); continue; }\n\n    const renewed = daysAgo(p.renewal_date, today);\n    const ticketClosed = daysAgo(p.last_ticket_closed_date, today);\n    const csat = num(p.last_ticket_csat);\n\n    const renewalTrigger = renewed !== null && renewed >= 0 && renewed <= RULES.renewalWindowDays;\n    const ticketTrigger =\n      ticketClosed !== null && ticketClosed >= 0 && ticketClosed <= RULES.ticketWindowDays &&\n      csat !== null && csat >= RULES.minCsat;\n\n    if (!renewalTrigger && !ticketTrigger) { skip('no recent renewal or good ticket'); continue; }\n\n    const trigger = renewalTrigger ? 'renewal' : 'ticket';\n    const triggerText = renewalTrigger\n      ? `renewed ${when(renewed)}`\n      : `support ticket closed ${when(ticketClosed)} with CSAT ${csat}/5`;\n\n    picked.push({\n      companyId: String(company.id),\n      name,\n      contactEmail: p.review_contact_email,\n      contactFirstName: p.review_contact_first_name || 'there',\n      usage,\n      trigger,\n      reason: `${triggerText}, usage ${usage}`,\n    });\n  }\n\n  picked.sort((a, b) => b.usage - a.usage);\n  return { picked, skipped };\n}\n\nconst body = $('Test request').first().json.body || {};\n// Only the seed data: every seeded company has a .example.com domain.\nconst demo = ($input.first().json.results || []).filter((c) => String(c.properties.domain || '').endsWith('.example.com'));\n\nif (body.action === 'set') {\n  const byName = new Map(demo.map((c) => [c.properties.name, c]));\n  const items = [];\n  const unknown = [];\n  for (const u of body.updates || []) {\n    const c = byName.get(u.name);\n    if (c) items.push({ json: { action: 'set', id: c.id, name: u.name, properties: u.properties || {} } });\n    else unknown.push(u.name);\n  }\n  if (unknown.length || !items.length) return [{ json: { action: 'reply', reply: { updated: 0, error: 'unknown or missing company names', unknown } } }];\n  return items;\n}\n\nif (body.action === 'pick') {\n  const today = body.today || $now.toFormat('yyyy-MM-dd');\n  const { picked, skipped } = pickEligible(demo.filter((c) => c.properties.review_status === 'none'), today);\n  return [{ json: { action: 'reply', reply: { today, picked, skipped } } }];\n}\n\nreturn [{ json: { action: 'reply', reply: { companies: demo.map((c) => ({ id: c.id, ...c.properties })) } } }];"
+      },
+      "name": "Route",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "id": "route"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "set",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "name": "Is a change?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ],
+      "id": "is-a-change-"
+    },
+    {
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "options": {},
+        "method": "PATCH",
+        "url": "=https://api.hubapi.com/crm/v3/objects/companies/{{ $json.id }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: $json.properties }) }}"
+      },
+      "name": "Change company",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        0
+      ],
+      "id": "change-company"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: { reply: { updated: $input.all().length, names: $('Route').all().map((i) => i.json.name) } } }];"
+      },
+      "name": "Summarize changes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "id": "summarize-changes"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.reply) }}",
+        "options": {}
+      },
+      "name": "Reply",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1320,
+        0
+      ],
+      "id": "reply"
+    }
+  ],
+  "connections": {
+    "Test request": {
+      "main": [
+        [
+          {
+            "node": "Get demo companies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get demo companies": {
+      "main": [
+        [
+          {
+            "node": "Route",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route": {
+      "main": [
+        [
+          {
+            "node": "Is a change?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is a change?": {
+      "main": [
+        [
+          {
+            "node": "Change company",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Change company": {
+      "main": [
+        [
+          {
+            "node": "Summarize changes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarize changes": {
+      "main": [
+        [
+          {
+            "node": "Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

@@ -151,35 +151,22 @@ return {
     emailText: \`\${drafted || template}\\n\\nLeave a review: \${link}\\n\\n\${cfg.senderName}\`,
   },
 };`, 'runOnceForEachItem'),
-    // Slack's approval step handles one item per run, so each customer goes through the rest on their own.
-    node('One customer at a time', 'n8n-nodes-base.splitInBatches', 3, at(), { batchSize: 1, options: {} }),
+    // Everyone picked is marked pending up front, before anyone waits in Slack, so a second run cannot pick them again.
     setProps('Mark pending approval', at(), "$json.companyId", "{ review_status: 'pending' }",
-      { notes: 'Stops tomorrow\'s run from proposing the same customer while this one waits in Slack.', notesInFlow: true }),
-    node('Ask a human in Slack', 'n8n-nodes-base.slack', 2.3, at(), {
-      operation: 'sendAndWait',
-      select: 'channel',
-      channelId: slackChannel,
-      message: "=Review ask for *{{ $('One customer at a time').first().json.name }}*\nWhy now: {{ $('One customer at a time').first().json.reason }}\nTo: {{ $('One customer at a time').first().json.contactEmail }} (drafted by {{ $('One customer at a time').first().json.draftedBy }})\n\n{{ $('One customer at a time').first().json.emailText }}",
-      responseType: 'approval',
-      approvalOptions: { values: { approvalType: 'double', approveLabel: 'Send it', disapproveLabel: 'Skip' } },
-      options: { appendAttribution: false },
-    }, { webhookId: 'review-ask-approval' }),
-    node('Approved?', 'n8n-nodes-base.if', 2.2, at(), condition('={{ $json.data.approved }}', { type: 'boolean', operation: 'true', singleValue: true })),
+      { notes: 'Stops another run from proposing the same customers while these wait in Slack.', notesInFlow: true }),
+    code('Keep email data', at(), `// The HubSpot step returns HubSpot records. Hand on the drafted emails instead, with the settings workflow 1b needs.
+const cfg = $('Config').first().json;
+return $('Build email').all().map((item) => ({ json: { ...item.json, slackChannelId: cfg.slackChannelId, senderName: cfg.senderName } }));`),
+    // Each customer gets their own run of workflow 1b, so each Slack message has its own buttons.
+    // Inside one run, n8n gives every approval message the same button link, and an old button would approve the next customer.
+    node('Start one approval per customer', 'n8n-nodes-base.executeWorkflow', 1.2, at(), {
+      source: 'database',
+      workflowId: { __rl: true, mode: 'id', value: 'PICK_WORKFLOW_1B_HERE' },
+      workflowInputs: { mappingMode: 'defineBelow', value: {}, matchingColumns: [], schema: [], attemptToConvertTypes: false, convertFieldsToString: true },
+      mode: 'each',
+      options: { waitForSubWorkflow: false },
+    }, { notes: 'Pick "Review ask 1b: approve and send" here after importing it.', notesInFlow: true }),
   ];
-  const branch = col;
-  nodes.push(
-    setProps('Mark asked', [branch * 220, 0], "$('One customer at a time').first().json.companyId",
-      `{ review_status: 'asked', last_review_ask_date: ${today}, review_reminder_sent: 'false' }`,
-      { notes: 'Written before the email goes out. If sending fails, the customer is never asked twice.', notesInFlow: true }),
-    // If one send fails, say so in Slack and carry on with the next customer. This one stays 'asked', so they are never asked twice.
-    { ...gmail('Send review ask', [(branch + 1) * 220, 0], "$('One customer at a time').first().json"), onError: 'continueErrorOutput' },
-    node('Report failed send', 'n8n-nodes-base.slack', 2.3, [(branch + 2) * 220, 180], {
-      select: 'channel', channelId: slackChannel,
-      text: "={{ ':warning: The review ask to *' + $('One customer at a time').first().json.name + '* was approved but the email did NOT send: ' + ($json.error?.message ?? $json.error ?? 'unknown error') + '. They are marked asked and will not be asked again automatically.' }}",
-      otherOptions: { includeLinkToWorkflow: false },
-    }),
-    setProps('Mark skipped', [branch * 220, 180], "$('One customer at a time').first().json.companyId", "{ review_status: 'skipped' }"),
-  );
 
   return workflow('Review ask 1: pick and ask', nodes, [
     ['Every day at 9am', 'Config'], ['Run manually', 'Config'],
@@ -188,14 +175,61 @@ return {
     ['Pick happy customers', 'Max 10 per day'],
     ['Max 10 per day', 'Draft ask with Claude'],
     ['Draft ask with Claude', 'Build email'],
-    ['Build email', 'One customer at a time'],
-    ['One customer at a time', 'Mark pending approval', 1],
-    ['Mark pending approval', 'Ask a human in Slack'],
+    ['Build email', 'Mark pending approval'],
+    ['Mark pending approval', 'Keep email data'],
+    ['Keep email data', 'Start one approval per customer'],
+  ]);
+}
+
+// ---- 1b. Approve and send (one run per customer) --------------------------------------------
+
+function approveAndSend() {
+  col = 0;
+  const one = "$('One customer from workflow 1').first().json";
+  const channel = { __rl: true, mode: 'id', value: `={{ ${one}.slackChannelId }}` };
+  const nodes = [
+    node('One customer from workflow 1', 'n8n-nodes-base.executeWorkflowTrigger', 1.1, at(), { inputSource: 'passthrough' }),
+    node('Ask a human in Slack', 'n8n-nodes-base.slack', 2.3, at(), {
+      operation: 'sendAndWait',
+      select: 'channel',
+      channelId: channel,
+      message: `=Review ask for *{{ ${one}.name }}*\nWhy now: {{ ${one}.reason }}\nTo: {{ ${one}.contactEmail }} (drafted by {{ ${one}.draftedBy }})\n\n{{ ${one}.emailText }}`,
+      responseType: 'approval',
+      approvalOptions: { values: { approvalType: 'double', approveLabel: 'Send it', disapproveLabel: 'Skip' } },
+      options: { appendAttribution: false },
+    }, { webhookId: '7d3b1f08-52c4-4c1e-b6a9-1e5f0a9c3d42' }),
+    node('Approved?', 'n8n-nodes-base.if', 2.2, at(), condition('={{ $json.data.approved }}', { type: 'boolean', operation: 'true', singleValue: true })),
+  ];
+  const branch = col;
+  nodes.push(
+    setProps('Mark asked', [branch * 220, 0], `${one}.companyId`,
+      `{ review_status: 'asked', last_review_ask_date: ${today}, review_reminder_sent: 'false' }`,
+      { notes: 'Written before the email goes out. If sending fails, the customer is never asked twice.', notesInFlow: true }),
+    // If the send fails, say so in Slack. The customer stays 'asked', so they are never asked twice.
+    {
+      ...node('Send review ask', 'n8n-nodes-base.gmail', 2.1, [(branch + 1) * 220, 0], {
+        sendTo: `={{ ${one}.contactEmail }}`,
+        subject: `={{ ${one}.subject }}`,
+        emailType: 'text',
+        message: `={{ ${one}.emailText }}`,
+        options: { appendAttribution: false, senderName: `={{ ${one}.senderName }}` },
+      }),
+      onError: 'continueErrorOutput',
+    },
+    node('Report failed send', 'n8n-nodes-base.slack', 2.3, [(branch + 2) * 220, 180], {
+      select: 'channel', channelId: channel,
+      text: `={{ ':warning: The review ask to *' + ${one}.name + '* was approved but the email did NOT send: ' + ($json.error?.message ?? $json.error ?? 'unknown error') + '. They are marked asked and will not be asked again automatically.' }}`,
+      otherOptions: { includeLinkToWorkflow: false },
+    }),
+    setProps('Mark skipped', [branch * 220, 180], `${one}.companyId`, "{ review_status: 'skipped' }"),
+  );
+
+  return workflow('Review ask 1b: approve and send', nodes, [
+    ['One customer from workflow 1', 'Ask a human in Slack'],
     ['Ask a human in Slack', 'Approved?'],
     ['Approved?', 'Mark asked', 0], ['Mark asked', 'Send review ask'],
     ['Approved?', 'Mark skipped', 1],
-    ['Send review ask', 'One customer at a time'], ['Mark skipped', 'One customer at a time'],
-    ['Send review ask', 'Report failed send', 1], ['Report failed send', 'One customer at a time'],
+    ['Send review ask', 'Report failed send', 1],
   ]);
 }
 
@@ -255,7 +289,8 @@ return due.map((c) => ({
   },
 }));`),
     setProps('Mark reminder sent', at(), '$json.companyId', "{ review_reminder_sent: 'true' }"),
-    gmail('Send reminder', at(), "$('Who is due one reminder?').item.json"),
+    // One address that fails must not stop the other reminders. That customer is still marked, so they never get two.
+    { ...gmail('Send reminder', at(), "$('Who is due one reminder?').item.json"), onError: 'continueRegularOutput' },
   ];
   return workflow('Review ask 3: one reminder', nodes, [
     ['Every day at 10am', 'Config'], ['Run manually', 'Config'],
@@ -295,6 +330,7 @@ return [{ json: summarize($input.first().json.results || []) }];`),
 mkdirSync(join(here, 'workflows'), { recursive: true });
 const files = {
   '1_pick_and_ask.json': pickAndAsk(),
+  '1b_approve_and_send.json': approveAndSend(),
   '2_track_click.json': trackClick(),
   '3_one_reminder.json': reminder(),
   '4_weekly_report.json': weeklyReport(),

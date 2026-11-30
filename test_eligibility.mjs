@@ -54,6 +54,10 @@ assert.equal(one({ last_ticket_closed_date: iso(3), last_ticket_csat: '4' }).pic
 assert.equal(one({ last_ticket_closed_date: iso(3), last_ticket_csat: '3' }).picked.length, 0, 'CSAT 3 does not count');
 assert.equal(daysAgo(String(Date.parse(iso(4) + 'T00:00:00Z')), now), 4, 'epoch-ms dates work too');
 assert.equal(pickEligible(undefined, now).picked.length, 0, 'empty input is safe');
+assert.equal(one({ renewal_date: iso(0) }).picked[0].reason, 'renewed today, usage 80', 'a renewal today reads naturally');
+assert.equal(one({ renewal_date: iso(1) }).picked[0].reason, 'renewed 1 day ago, usage 80');
+assert.match(one({ renewal_date: iso(5), review_contact_email: 'not-an-email' }).skipped[0].why, /no valid contact email/);
+assert.equal(one({ renewal_date: iso(5), review_contact_email: ' a@b.co ' }).picked.length, 1, 'spaces around an email are fine');
 
 // 5. Reminders: only the customer asked 7 days ago is due. Asked 2 days ago is too soon.
 const { dueForReminder, summarize } = createRequire(import.meta.url)('./src/report.js');
@@ -62,6 +66,12 @@ assert.deepEqual(due.map((c) => c.name), ['Ironbridge Energy']);
 assert.equal(due[0].askedDaysAgo, 7);
 const reminded = companies.map((c) => ({ ...c, properties: { ...c.properties, review_reminder_sent: 'true' } }));
 assert.equal(dueForReminder(reminded, now, daysAgo).length, 0, 'never a second reminder');
+const asked = (props) => dueForReminder([{ id: '9', properties: { review_status: 'asked', review_contact_email: 'a@example.com', ...props } }], now, daysAgo).length;
+assert.equal(asked({ last_review_ask_date: iso(5) }), 1, 'day 5 is due');
+assert.equal(asked({ last_review_ask_date: iso(4) }), 0, 'day 4 is too soon');
+assert.equal(asked({ last_review_ask_date: iso(9), review_contact_email: 'not-an-email' }), 0, 'no reminder to an unusable address');
+assert.equal(asked({ last_review_ask_date: '' }), 0, 'no ask date, no reminder');
+assert.equal(asked({ last_review_ask_date: iso(9), review_status: 'clicked' }), 0, 'someone who clicked is not reminded');
 
 // 6. Report: 2 asked + 1 clicked + 1 reviewed in the seed data.
 const totals = summarize(companies);

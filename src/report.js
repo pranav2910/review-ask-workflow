@@ -10,7 +10,7 @@ function dueForReminder(companies, today, daysAgoFn) {
     const p = company.properties || {};
     if (p.review_status !== 'asked') continue;
     if (String(p.review_reminder_sent) === 'true') continue;
-    if (!p.review_contact_email) continue;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(p.review_contact_email || '').trim())) continue; // no usable address
     const asked = daysAgoFn(p.last_review_ask_date, today);
     if (asked === null || asked < REMINDER_AFTER_DAYS) continue;
     due.push({

@@ -28,17 +28,19 @@ flowchart LR
   B --> C[Rules: pick happy customers]
   C --> D[Max 10 per day]
   D --> E[Claude drafts a 3-sentence ask]
-  E --> F[Slack: a person approves or skips, one customer at a time]
+  E --> P[HubSpot: pending]
+  P --> F[Slack: one message per customer, a person approves or skips]
   F -- Send it --> G[HubSpot: asked] --> H[Gmail: send]
   F -- Skip --> I[HubSpot: skipped]
   H -.-> J[Customer clicks link] --> K[HubSpot: clicked] --> L[Redirect to review page]
 ```
 
-Four workflows in `workflows/`:
+Five workflows in `workflows/`:
 
 | File | What it does |
 |---|---|
-| `1_pick_and_ask.json` | Picks customers, drafts the ask, waits for approval in Slack, sends, updates HubSpot. |
+| `1_pick_and_ask.json` | Picks customers, drafts the ask, marks them `pending`, and starts one approval per customer. |
+| `1b_approve_and_send.json` | One run per customer: asks in Slack, then sends the email or marks the customer skipped. |
 | `2_track_click.json` | Webhook behind the email link. Marks `clicked`, then redirects to the review page. |
 | `3_one_reminder.json` | One reminder after 5 days with no click. Never a second one. |
 | `4_weekly_report.json` | Monday Slack summary: asked, clicked, reviewed, click rate. |
@@ -51,15 +53,17 @@ A customer is asked only if all of these are true (`src/eligibility.js`):
 - Usage score of 70 or more
 - No open tickets
 - Never asked before, or last asked more than 180 days ago
+- Has a usable contact email
 
 Each pick carries its reason (for example "renewed 12 days ago, usage 86"), which the reviewer sees in Slack.
 
 ### Guardrails
 
 - **Nothing sends without a person.** Every first ask waits for "Send it" or "Skip" in Slack. The reminder is a fixed template and is not re-approved.
-- **No double asks.** A customer is marked `pending` before the Slack message and `asked` before the email goes out. If sending fails, they are not asked again.
+- **Each customer has their own buttons.** Pressing a button twice, or pressing an old one, does nothing. (An earlier version ran all approvals in one loop, and testing showed an old "Send it" button approved the next customer. That is why approval is its own workflow.)
+- **No double asks.** Everyone picked is marked `pending` before any Slack message goes out, and `asked` before the email goes out. A second run while approvals are waiting picks nobody twice. If sending fails, they are not asked again.
 - **Claude can fail safely.** If the Claude call errors or is declined, a fixed template is used instead.
-- **A failed send is reported.** If an approved email fails to send, a warning is posted in Slack and the run carries on with the next customer.
+- **A failed send is reported.** If an approved email fails to send, a warning is posted in Slack.
 - **Max 10 asks per day.**
 - **The click link always redirects**, even if HubSpot is down or the link was tampered with.
 
@@ -76,12 +80,13 @@ You need: a free HubSpot developer test account, a Slack workspace you own, a Gm
    ```bash
    GENERIC_TIMEZONE=America/Los_Angeles npx n8n
    ```
-3. **Import** the four files in `workflows/` (n8n menu, Import from file).
+3. **Import** the five files in `workflows/` (n8n menu, Import from file).
 4. **Add credentials** in n8n: HubSpot Service Key (called HubSpot App Token in older n8n), Anthropic, Slack (bot with `chat:write`, invited to your channel), Gmail OAuth2. Open each node that shows a warning and pick the credential.
 5. **Edit the Config node** in each workflow: Slack channel id, your name, vendor name, review page URL.
-6. **Publish** `2_track_click` so the email link works. Run the others with "Run manually".
+6. **Connect workflow 1 to 1b.** Publish `1b_approve_and_send` first. Then open `1_pick_and_ask`, open the last node ("Start one approval per customer"), and pick "Review ask 1b: approve and send" from the list.
+7. **Publish** `2_track_click` so the email link works. Run the others with "Run manually".
 
-To run the demo again, `HUBSPOT_TOKEN=your-token python3 reset_demo.py` puts the four demo customers back to "not yet asked".
+To run the demo again, `python3 reset_demo.py` puts the demo customers back to their starting state.
 
 Everything runs on `localhost:5678`, so approve in Slack and click the email link on the same machine.
 
@@ -91,27 +96,48 @@ Everything runs on `localhost:5678`, so approve in Slack and click the email lin
 node test_eligibility.mjs
 ```
 
-Checks the rules against the seed data: the four designed-to-qualify customers are picked, each exclusion rule fires for its designed case, and the edge days (30 vs 31, 179 vs 180) fall on the right side.
+Checks the rules against the seed data: the four designed-to-qualify customers are picked, each exclusion rule fires for its designed case, and the edge days (30 vs 31, 179 vs 180, reminder day 4 vs 5) fall on the right side.
 
 `node build.mjs` regenerates the workflow files from `src/`, so the code that is tested is the code that runs in n8n.
 
-### What has been verified
+`test/` holds what was used to test against real accounts:
 
-- All four workflows import into n8n 2.49.8 and run to the end against a local stand-in for the HubSpot and Claude APIs, with the Slack and Gmail nodes swapped for stubs. That run confirmed the picks, the `pending` → `asked` / `skipped` updates, the template fallback, the single reminder, the report numbers, and the click webhook (first click marks `clicked`, a second click changes nothing, a bad id still redirects).
+- `review_test_helper.json` is an n8n workflow that lets a test read and change the seed companies through n8n's saved HubSpot credential. It is not part of the product. It only touches companies whose domain ends in `.example.com`. Publish it only while testing.
+- `node test/real_eligibility_edges.mjs` sets 15 seed companies to boundary values in real HubSpot, checks who the rules pick, and puts them back.
 
-- Against a real HubSpot test account (with a service key): `seed_hubspot.py` created the properties and the 40 companies, and workflow 1 read them, picked the four expected customers, and wrote `pending` and `asked` back.
-- A full real run of workflow 1: four Slack approvals, one customer at a time, each with a real Claude draft, `asked` written back to HubSpot, and four real emails delivered through Gmail.
+### What has been verified on real accounts
 
-- The click link: clicking it in a real email redirected to the review page and set `clicked` in HubSpot.
-- The reminder: one email, only to the customer asked 7 days earlier.
-- The weekly report: the Slack summary matched HubSpot (8 asked, 4 clicked, 1 reviewed).
+Run against a real HubSpot test account, a real Slack workspace, real Gmail, and the real Claude API.
+
+| Area | Checked | Result |
+|---|---|---|
+| Rules on real HubSpot data | 15 boundary cases: day 30 vs 31, usage 69 vs 70 vs 70.5, CSAT 3 vs 4, ticket day 7 vs 8, cooldown 179 vs 180, open tickets, missing usage, empty open-tickets field, future renewal, renewal today, both triggers at once, malformed email | Pass |
+| Other companies in the CRM | 31 companies without review fields sat in the same account | Never picked or emailed |
+| Approval | Three messages posted at once; approving one left the others waiting | Pass |
+| Skip | Customer marked `skipped`, no email | Pass |
+| Repeat and contradictory clicks | "Send it" twice; "Skip" after "Send it"; "Send it" after "Skip" | No second email, status unchanged |
+| Old buttons from an earlier run | Pressed after that run had finished | Nothing happened |
+| Second run while approvals wait | Ran workflow 1 again before answering Slack | Picked nobody |
+| Failed send | Approved an ask to a malformed address (before the rules excluded those) | Slack warning posted, customer stayed `asked` |
+| Click link | Asked customer; repeat click; letters, empty, missing, 21-digit, negative, unknown and doubled ids; customers in `none`, `clicked` and `reviewed` | Always redirected; only the asked customer changed to `clicked` |
+| Reminder | Asked 5 days ago (due), 4 days ago, already reminded, clicked, no email, malformed email; then a second run | One reminder sent, to the one due; second run sent nothing |
+| Weekly report | Slack summary compared with totals computed from HubSpot | Matched (13 asked, 4 clicked, 1 reviewed, 1 rejected) |
+| Emails | Checked in the inbox | One per approval, none for skipped or excluded customers |
+
+Testing on real accounts found five problems that the local stand-in had missed, all fixed: the Slack approval step handles one item per run; a failed send looked like a success; n8n's editor replaced the click link's path on import; a second run could re-ask customers still waiting in Slack; and inside one run every approval message shared the same button link, so an old button approved the next customer.
 
 ### What has not been verified on real accounts
 
-- The Skip button, a failed send posting its Slack warning, and a second reminder run sending nothing. All three pass against the local stand-in.
+- More than 10 eligible customers in one run (the cap is n8n's built-in Limit node).
+- Claude declining to write a draft. It passes against the local stand-in.
+- HubSpot failing in the middle of a run. Not tested.
+- The scheduled triggers firing on their own. Every run so far was started by hand.
 
 ## Limits
 
 - Reads up to 100 companies per run. A real CRM needs pagination.
+- An ask that nobody answers in Slack stays `pending`. The weekly report shows how many are waiting.
 - The click webhook has no signature. Someone who guesses a company id could mark it `clicked`, nothing more.
+- Some email security scanners open links before the person does. That would count as a click here.
+- A reminder that fails to send is not retried and not reported. The customer is still marked as reminded, so they never get two.
 - Timing asks around good moments is common practice, but review sites have rules about soliciting. The ask offers no reward, and nobody is steered away from leaving a negative review. Check the site's current rules before using this for real.

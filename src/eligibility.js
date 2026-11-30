@@ -26,6 +26,11 @@ function num(value) {
   return Number.isNaN(n) ? null : n;
 }
 
+// "today", "1 day ago", "12 days ago"
+function when(days) {
+  return days === 0 ? 'today' : `${days} day${days === 1 ? '' : 's'} ago`;
+}
+
 // companies: HubSpot search results, each { id, properties: {...} }
 function pickEligible(companies, today) {
   const picked = [];
@@ -39,6 +44,7 @@ function pickEligible(companies, today) {
     const status = p.review_status || 'none';
     if (status !== 'none') { skip(`review status is "${status}"`); continue; }
     if (!p.review_contact_email) { skip('no contact email'); continue; }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(p.review_contact_email).trim())) { skip('no valid contact email'); continue; }
 
     const openTickets = num(p.open_tickets) || 0;
     if (openTickets > 0) { skip(`${openTickets} open ticket(s)`); continue; }
@@ -62,8 +68,8 @@ function pickEligible(companies, today) {
 
     const trigger = renewalTrigger ? 'renewal' : 'ticket';
     const triggerText = renewalTrigger
-      ? `renewed ${renewed} day${renewed === 1 ? '' : 's'} ago`
-      : `support ticket closed ${ticketClosed} day${ticketClosed === 1 ? '' : 's'} ago with CSAT ${csat}/5`;
+      ? `renewed ${when(renewed)}`
+      : `support ticket closed ${when(ticketClosed)} with CSAT ${csat}/5`;
 
     picked.push({
       companyId: String(company.id),
