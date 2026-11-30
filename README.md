@@ -2,6 +2,8 @@
 
 A working demo of one GTM engineering fix: ask happy customers for a review at the right moment, with a human approving every email, and track who responded.
 
+**[Watch the 1-minute walkthrough](demo/review-ask-workflow-demo.mp4)** (silent, captioned). It is an edited walkthrough built from screenshots of a real run on real HubSpot, Slack and Gmail accounts.
+
 ## Why I built this
 
 Adaptive Security says it protects 500+ enterprise customers. On review sites it has roughly 70 to 110 reviews, while KnowBe4 and Hoxhunt each have roughly 2,300 to 3,700. Security buyers shortlist on G2 and Gartner, and a competitor's comparison page already uses the review count against Adaptive.
