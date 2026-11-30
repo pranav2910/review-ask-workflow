@@ -19,6 +19,7 @@ const PROPS = [
 
 let col = 0;
 const at = (row = 0) => [col++ * 220, row * 180];
+// Note: a webhook's webhookId must differ from its path, or n8n's editor replaces the path with a random id on import.
 const node = (name, type, typeVersion, position, parameters = {}, extra = {}) => ({
   parameters, name, type, typeVersion, position, id: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), ...extra,
 });
@@ -204,7 +205,7 @@ function trackClick() {
   col = 0;
   const id = "$('Review link clicked').first().json.query.company";
   const nodes = [
-    node('Review link clicked', 'n8n-nodes-base.webhook', 2, at(), { path: 'review-click', responseMode: 'responseNode', options: {} }, { webhookId: 'review-click' }),
+    node('Review link clicked', 'n8n-nodes-base.webhook', 2, at(), { path: 'review-click', responseMode: 'responseNode', options: {} }, { webhookId: '5f0c2c1e-7a56-4d0b-9f0e-2b1c7d1a9e11' }),
     config(at(), [str('reviewPageUrl', 'https://www.g2.com/')]),
     node('Looks like a company id?', 'n8n-nodes-base.if', 2.2, at(), condition(`={{ String(${id} ?? '') }}`, { type: 'string', operation: 'regex' }, '^[0-9]{1,20}$')),
     hubspot('Get review status', at(), 'GET', `=${HUBSPOT}/{{ ${id} }}?properties=review_status`, null, { onError: 'continueRegularOutput' }),
